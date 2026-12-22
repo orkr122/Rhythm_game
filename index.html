@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>쿵덕 떡방</title>
+<style>
+html,body{margin:0;height:100%;background:#2b2140;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif}
+#wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%}
+canvas{touch-action:none;border-radius:12px}
+#bar{color:#fff;font-size:13px;margin-top:8px;display:flex;gap:8px;align-items:center}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="c" width="960" height="540"></canvas>
+<div id="bar">박자 보정 <input id="off" type="range" min="-200" max="200" step="10" value="0"><span id="offv">0ms</span></div>
+</div>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const off=document.getElementById('off'),offv=document.getElementById('offv');
+const BPM=108,B=60/BPM,LEN=68;
+const PERFECT=.06,GOOD=.13;
+const save={total:0,best:0,offset:0};
+try{Object.assign(save,JSON.parse(localStorage.getItem('tteok')||'{}'))}catch(e){}
+const store=()=>{try{localStorage.setItem('tteok',JSON.stringify(save))}catch(e){}};
+off.value=save.offset;offv.textContent=save.offset+'ms';
+off.oninput=()=>{save.offset=+off.value;offv.textContent=off.value+'ms';store()};
+const LEVELS=[[0,'길거리 좌판'],[30,'동네 떡집'],[90,'시장 인기 떡집'],[200,'전설의 떡방']];
+const level=()=>LEVELS.reduce((a,l,i)=>save.total>=l[0]?i:a,0);
+
+let ac,state='title',t0=0,notes=[],cues=[],sched=[],res={p:0,g:0,m:0},combo=0,judge='',judgeAt=-9,swingAt=-9,hitAt=-9,cueAt=-9,cueText='';
+function resize(){const s=Math.min(innerWidth/960,(innerHeight-40)/540);cv.style.width=960*s+'px';cv.style.height=540*s+'px'}
+addEventListener('resize',resize);resize();
+
+function tone(f,t,d,type,v,f2){const o=ac.createOscillator(),a=ac.createGain();o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)}
+function chart(){
+  notes=[];cues=[];sched=[];
+  const cue=(b,text,f)=>cues.push({b,text,f,done:false});
+  const hit=b=>notes.push({b,done:false});
+  // n: 자!(1박 뒤) / d: 자자!(2박 뒤 두 번) / s: 자~아(2박 뒤)
+  const song='n n n n n s n s d n d n s d d n n s d d';
+  let b=4;
+  for(const k of song.split(' ')){
+    if(b>LEN-4)break;
+    if(k==='n'){cue(b,'자!',660);hit(b+1);b+=2}
+    if(k==='d'){cue(b,'자',880);cue(b+.5,'자자!',880);hit(b+2);hit(b+2.5);b+=4}
+    if(k==='s'){cue(b,'자~아',440);hit(b+2);b+=4}
+  }
+  const end=Math.max(...notes.map(n=>n.b))+3;
+  const bass=[131,131,175,196];
+  for(let i=0;i<end;i++){
+    sched.push([i,t=>tone(i%4?90:120,t,.09,'sine',.25,45)]);
+    sched.push([i+.5,t=>tone(bass[(i>>2)%4],t,.18,'triangle',.1)]);
+  }
+  for(let i=0;i<4;i++)sched.push([i,t=>tone(i===3?1320:990,t,.08,'square',.1)]);
+  return end;
+}
+let endBeat=0;
+function start(){
+  ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume();
+  if(ac.master)ac.master.disconnect();
+  endBeat=chart();res={p:0,g:0,m:0};combo=0;judge='';
+  t0=ac.currentTime+.4;
+  for(const c of cues)sched.push([c.b,t=>tone(c.f,t,c.f===440?.6:.14,'square',.14,c.f===440?c.f*1.5:0)]);
+  sched.sort((a,b)=>a[0]-b[0]);
+  state='play';
+}
+const beatNow=()=>(ac.currentTime-t0)/B;
+function press(stamp){
+  if(state!=='play'){if(state==='title'||performance.now()-doneAt>700)start();return}
+  const lag=Math.max(0,(performance.now()-stamp)/1000);
+  const t=ac.currentTime-lag-(ac.outputLatency||0)-save.offset/1000;
+  swingAt=ac.currentTime;
+  tone(150,ac.currentTime,.12,'sine',.5,50);
+  let best=null,d=9;
+  for(const n of notes)if(!n.done){const e=Math.abs(t-(t0+n.b*B));if(e<d){d=e;best=n}}
+  if(best&&d<=GOOD){
+    best.done=true;hitAt=ac.currentTime;combo++;
+    if(d<=PERFECT){res.p++;judge='쫀득!';tone(1568,ac.currentTime,.15,'triangle',.2)}else{res.g++;judge='좋아'}
+  }else{judge='헛방';combo=0}
+  judgeAt=ac.currentTime;
+}
+let doneAt=0,score=0,made=0;
+cv.addEventListener('pointerdown',e=>{e.preventDefault();press(e.timeStamp)});
+addEventListener('keydown',e=>{if(['Space','KeyF','KeyJ','Enter'].includes(e.code)){e.preventDefault();if(!e.repeat)press(e.timeStamp)}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='play'){ac.close();ac=null;state='title'}});
+
+function el(x,y,rx,ry,c){g.fillStyle=c;g.beginPath();g.ellipse(x,y,rx,ry,0,0,7);g.fill()}
+function text(s,x,y,size,c='#3a2a20'){g.fillStyle=c;g.font='bold '+size+'px system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(s,x,y)}
+function bunny(x,y,color,hop){
+  y-=hop;
+  el(x-28,y-105,14,52,color);el(x+28,y-105,14,52,color);el(x-28,y-105,6,34,'#f6a5b5');el(x+28,y-105,6,34,'#f6a5b5');
+  el(x,y+50,58,66,color);el(x,y-35,62,54,color);
+  el(x-22,y-42,6,9,'#3a2a20');el(x+22,y-42,6,9,'#3a2a20');el(x,y-24,8,5,'#e0708a');
+  el(x-38,y-22,11,7,'#f6c0c8');el(x+38,y-22,11,7,'#f6c0c8');
+}
+function draw(){
+  const now=ac?ac.currentTime:0,beat=state==='play'?beatNow():0,lv=level();
+  const sky=g.createLinearGradient(0,0,0,540);sky.addColorStop(0,['#ffe2b8','#bfe6ff','#ffd0dc','#453a78'][lv]);sky.addColorStop(1,'#fff6e6');
+  g.fillStyle=sky;g.fillRect(0,0,960,540);
+  g.fillStyle='#c99a6b';g.fillRect(0,430,960,110);
+  if(lv>0){g.fillStyle='#d9534f';g.fillRect(0,0,960,36);for(let i=0;i<12;i++)el(40+i*80,36,40,18,i%2?'#d9534f':'#fff3e0')}
+  if(lv>1)for(let i=0;i<4;i++)el([80,190,770,880][i],105,24,30,'#ff8a5c');
+  const hop=state==='play'?Math.abs(Math.sin(beat*Math.PI))*8:0;
+  const calling=now-cueAt<.25;
+  bunny(260,330,'#fffaf5',hop+(calling?18:0));
+  bunny(700,330,'#e9d3bd',hop);
+  // 절구와 떡
+  g.fillStyle='#8a5a3b';g.beginPath();g.moveTo(390,370);g.lineTo(570,370);g.lineTo(540,450);g.lineTo(420,450);g.fill();
+  el(480,370,90,22,'#6b4329');
+  const squash=now-hitAt<.12;
+  el(480,365-(squash?0:8),squash?82:62,squash?14:26,'#fffdf4');
+  // 떡메
+  const k=Math.max(0,1-(now-swingAt)/.18);
+  g.save();g.translate(650,330);g.rotate(.6-1.35*k);
+  g.fillStyle='#7a4f30';g.fillRect(-165,-9,175,18);g.fillStyle='#b98255';g.fillRect(-195,-42,56,84);g.restore();
+  if(calling){g.fillStyle='#fff';g.beginPath();g.roundRect(250,100,180,74,30);g.fill();text(cueText,340,138,34)}
+  if(state==='play'){
+    if(beat<4)text(beat<0?'준비':String(4-Math.floor(beat)),480,200,90);
+    text('떡 '+(res.p+res.g)+'개',850,75,28);
+    if(combo>1)text(combo+' 콤보',480,75,30);
+    if(now-judgeAt<.45)text(judge,480,270-(now-judgeAt)*60,48,judge==='쫀득!'?'#e8590c':judge==='좋아'?'#2b8a3e':'#868e96');
+  }else{
+    g.fillStyle='rgba(255,255,255,.93)';g.beginPath();g.roundRect(230,60,500,400,28);g.fill();
+    if(state==='title'){
+      text('쿵덕 떡방',480,120,52);
+      text('소리를 듣고 박자에 맞춰 떡을 치세요',480,180,22);
+      text('“자!”  →  한 박 뒤에 쿵',480,232,24);
+      text('“자 자자!”  →  두 번 쿵쿵',480,270,24);
+      text('“자~아”  →  한 박 쉬고 쿵',480,308,24);
+      text('화면 터치 · 클릭 · 스페이스 · F · J',480,360,20,'#7a6a60');
+      text('눌러서 시작',480,415,32,'#e8590c');
+    }else{
+      text(score>=90?'대성공!':score>=60?'성공':'다시 도전',480,120,48);
+      text(score+'점',480,190,60,'#e8590c');
+      text(`쫀득 ${res.p} · 좋아 ${res.g} · 놓침 ${res.m}`,480,250,24);
+      text(`이번 떡 ${made}개 · 최고 ${save.best}점`,480,290,24);
+      const next=LEVELS[lv+1];
+      text(`${LEVELS[lv][1]} (누적 ${save.total}개)`,480,338,26);
+      text(next?`다음 가게까지 ${next[0]-save.total}개`:'가게를 끝까지 키웠어요',480,372,20,'#7a6a60');
+      text('눌러서 다시 하기',480,425,28,'#e8590c');
+    }
+  }
+}
+function loop(){
+  if(state==='play'){
+    const beat=beatNow();
+    while(sched.length&&sched[0][0]*B+t0<ac.currentTime+.12){const [b,f]=sched.shift();f(Math.max(ac.currentTime,t0+b*B))}
+    for(const c of cues)if(!c.done&&beat>=c.b){c.done=true;cueAt=ac.currentTime;cueText=c.text}
+    const t=ac.currentTime-(ac.outputLatency||0)-save.offset/1000;
+    for(const n of notes)if(!n.done&&t>t0+n.b*B+GOOD){n.done=true;res.m++;combo=0;judge='놓쳤다';judgeAt=ac.currentTime}
+    if(beat>endBeat){
+      made=res.p+res.g;score=Math.round((res.p+res.g*.6)/notes.length*100);
+      save.total+=made;save.best=Math.max(save.best,score);store();
+      state='done';doneAt=performance.now();
+    }
+  }
+  draw();requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
